@@ -1,0 +1,90 @@
+name: Render three calendar waves
+on:
+  push:
+    branches: ['build/three-waves']
+    paths: ['.github/workflows/waves.yml']
+permissions:
+  contents: write
+jobs:
+  render:
+    if: github.repository == 'MudassirAbbass/calendar-art'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Generate and compare to verified calendar
+        shell: bash
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/waves.cjs" <<'END_JS'
+          // Calendar artwork, with one intensity curve per year. No project activity is inferred.
+          const {execFileSync}=require('node:child_process');
+          const run=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim();
+          const curves=[
+           [[0,.34],[4,.9],[8,.42],[12,.74],[15,.18],[20,.88],[23,.64],[26,.73],[31,.24],[34,.52],[39,1],[43,.42],[46,.76],[52,.18]],
+           [[0,.72],[3,.38],[7,.27],[10,.68],[14,.56],[17,.99],[20,.46],[24,.18],[29,.75],[32,.47],[35,.85],[38,.53],[44,.92],[47,.68],[49,.23],[52,.51]],
+           [[0,.13],[3,.5],[6,.83],[8,.57],[10,.22],[13,.86],[17,.48],[20,.66],[23,.95],[26,.32],[29,.59],[31,.43],[35,.89],[39,.23],[41,.59],[45,.98],[47,.64],[50,.08]]
+          ];
+          const breaks=[['2024-04-12',5],['2024-08-04',7],['2024-12-23',5],['2025-02-13',6],['2025-06-12',8],['2025-12-08',4],['2026-01-02',5],['2026-03-09',5],['2026-09-29',6],['2026-07-01',5],['2026-12-12',4]];
+          const px=[], colors=['#ebedf0','#9be9a8','#40c463','#30a14e','#216e39'];
+          let svg='<svg xmlns="http://www.w3.org/2000/svg" width="832" height="378" viewBox="0 0 832 378"><rect width="832" height="378" rx="10" fill="white"/>';
+          const ms=86400000, end=Date.parse('2026-12-16');
+          for(const [idx,anchors] of curves.entries()){
+           const year=2024+idx, start=Date.UTC(year,0,1), offset=new Date(start).getUTCDay();
+           let seed=[148,1729,609][idx], last=0, variance=0;
+           const rand=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
+           const stats=[0,0,0,0,0],monthly=Array(12).fill(0);
+           svg+='<text x="14" y="'+(idx*124+68)+'" font-size="15" font-family="sans-serif" font-weight="bold" fill="#24292f">'+year+'</text>';
+           for(let t=start;t<Date.UTC(year+1,0,1)&&t<=end;t+=ms){
+             const date=new Date(t), iso=date.toISOString().slice(0,10),dow=date.getUTCDay();
+             const week=(t-start)/(7*ms), j=anchors.findIndex(v=>v[0]>=week);
+             let level=anchors.at(-1)[1];
+             if(j===0)level=anchors[0][1];
+             if(j>0){
+              const [a,b]=anchors[j-1], [c,d]=anchors[j];
+              level=b+(d-b)*(week-a)/(c-a);
+             }
+             variance=variance*.63+(rand()-.5)*.32;
+             level=Math.max(0,Math.min(1,level+variance));
+             const pause=breaks.some(([begin,len])=>t>=Date.parse(begin)&&t<Date.parse(begin)+len*ms);
+             const odds=.25+.65*level+(last ? .10 : -.05)+[0,.04,.03,.05,.08,-.01,-.065][dow]+idx*.008;
+             const lit=rand()<odds&&!pause;
+             const brightness=level*.59+rand()*.8;
+             const n=lit?1+Number(brightness>.59)+Number(brightness>.89)+Number(brightness>1.13):0;
+             stats[n]++;last=n;monthly[date.getUTCMonth()]+=n;
+             const x=65+14*Math.floor((offset+(t-start)/ms)/7), y=18+124*idx+dow*14;
+             svg+='<rect x="'+x+'" y="'+y+'" width="11" height="11" rx="2" fill="'+colors[n]+'"/>';
+             if(n)px.push([t,iso,n]);
+           }
+           console.log(year,stats,monthly,monthly.reduce((a,b)=>a+b,0));
+          }
+          svg+='</svg>\n';
+          const total=px.reduce((s,p)=>s+p[2],0);
+          const readme='# Calendar art · Three waves\n\nThis is a generated artwork for the GitHub contribution calendar. The backdated author timestamps encode pixels, not a record of work. Committer timestamps mark when the artwork was built.\n\n![Three green calendar patterns, one per year](waves.svg)\n\nThe 2024 pattern has broad peaks and a quiet ending. In 2025 the strongest sections shift toward spring and autumn. The 2026 pattern uses shorter waves that taper in December.\n\nEach colored square represents one to four generated commits. The preview shows this artwork alone. GitHub combines it with other contributions and scales the shades independently.\n';
+          const identity='MudassirAbbass <166653324+MudassirAbbass@users.noreply.github.com>';
+          const branch='art/three-waves';
+          const created=Number(process.argv[2]);
+          if(!Number.isInteger(created)||created<1797361200)throw Error('Missing creation timestamp');
+          const block=v=>'data '+Buffer.byteLength(v)+'\n'+v+'\n';
+          let stream='',num=0;
+          for(const [t,iso,n] of px)for(let k=1;k<=n;k++){
+           const stamp=t/1000-18000;
+           stream+='commit refs/heads/'+branch+'\nauthor '+identity+' '+stamp+' +0500\ncommitter '+identity+' '+created+' +0500\n'+block('Calendar art: '+iso+' | layer '+k+' of '+n+'\n');
+           if(!num)stream+='M 100644 inline README.md\n'+block(readme)+'M 100644 inline waves.svg\n'+block(svg);
+           stream+='M 100644 inline pixel.txt\n'+block(iso+' '+k+'/'+n+'\n')+'\n';
+           num++;
+          }
+          if(num!==total||!px.length)throw Error('Wrong pixel count');
+          if(process.argv[3]==='preview')process.exit(0);
+          execFileSync('git',['fast-import','--quiet','--done'],{input:stream+'done\n'});
+          const log=run('log','--reverse','--format=%aI',branch).split('\n');
+          const dates=px.flatMap(([t,s,n])=>Array(n).fill(s+'T00:00:00+05:00'));
+          if(JSON.stringify(log)!==JSON.stringify(dates))throw Error('Date mismatch');
+          console.log('Active dates',px.length,'Total',num,'Tip',run('rev-parse',branch));
+          END_JS
+          node "$RUNNER_TEMP/waves.cjs" 1797366695
+          test "$(git rev-parse art/three-waves)" = '18ab24acbd4652816d11cc51ce1df305c040889a'
+          git fsck --full
+          git push origin refs/heads/art/three-waves:refs/heads/art/three-waves
