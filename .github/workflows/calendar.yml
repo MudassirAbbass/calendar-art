@@ -1,0 +1,56 @@
+name: Publish weekday calendar
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/calendar.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'MudassirAbbass/calendar-art' && github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify and publish generated calendar art
+        shell: bash
+        run: |
+          set -euo pipefail
+          name='MudassirAbbass'
+          email='166653324+MudassirAbbass@users.noreply.github.com'
+          identity="$name <$email>"
+          tip=14de03af8e16281743f11fe82434ca87ecf9d9df
+          # Reproduce the local calendar and check its exact Git object ID before publishing.
+          {
+            for ((t=1704049200, i=0; t<=1797361200; t+=86400, i+=1)); do
+              if ((i % 7 >= 5)); then continue; fi
+              TZ=UTC printf -v day '%(%Y-%m-%d)T' "$((t+18000))"
+              echo 'commit refs/heads/art-import'
+              echo "author $identity $t +0500"
+              echo "committer $identity 1797365699 +0500"
+              echo 'data <<END'
+              echo "Calendar art: generated pixel $day"
+              echo END
+              if ((i == 0)); then
+                echo 'M 100644 inline README.md'
+                echo 'data <<END'
+                echo '# Calendar art 2024-2026'
+                echo
+                echo 'Generated on 2026-12-16 in Pakistan time. Each weekday is a pixel. The author dates are synthetic and do not document work on those days. The committer dates record the generation time.'
+                echo END
+              fi
+              echo 'M 100644 inline pixel.txt'
+              echo 'data <<END'
+              echo "$day"
+              echo END
+              echo
+            done
+            echo done
+          } | git fast-import --quiet --done
+          test "$(git rev-list --count art-import)" = 773
+          test "$(git rev-parse art-import)" = "$tip"
+          git -c user.name="$name" -c user.email="$email" merge --allow-unrelated-histories --no-ff art-import -m 'Publish the generated weekday calendar for 2024-2026'
+          git fsck --full
+          git push origin HEAD:refs/heads/main
